@@ -60,8 +60,10 @@ WORKDIR /var/www/html
 
 COPY --from=php-dependencies /app ./
 COPY --from=frontend /app/public/build ./public/build
+COPY docker/entrypoint.sh /usr/local/bin/app-entrypoint
 
-RUN mkdir -p \
+RUN chmod +x /usr/local/bin/app-entrypoint \
+    && mkdir -p \
         storage/app/public \
         storage/framework/cache/data \
         storage/framework/sessions \
@@ -75,4 +77,5 @@ EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl --fail --silent http://127.0.0.1/up > /dev/null || exit 1
 
+ENTRYPOINT ["app-entrypoint"]
 CMD ["apache2-foreground"]

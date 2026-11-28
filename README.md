@@ -27,7 +27,7 @@ npm run build
 composer run dev
 ```
 
-Jangan commit `.env`, password database, access key object storage, atau webhook deployment.
+Jangan commit `.env`, password database, atau webhook deployment.
 
 ## Test dan build
 
@@ -46,7 +46,7 @@ vendor/bin/pint --dirty --format agent
 
 ## Deployment
 
-- Deployment utama Docker, GHCR, Dokploy, PostgreSQL, dan object storage mandiri: [`docs/DEPLOYMENT_DOKPLOY.md`](docs/DEPLOYMENT_DOKPLOY.md)
+- Deployment utama Docker, GHCR, Dokploy, PostgreSQL, dan persistent local storage: [`docs/DEPLOYMENT_DOKPLOY.md`](docs/DEPLOYMENT_DOKPLOY.md)
 - Deployment Vercel dan Supabase lama untuk rollback sementara: [`docs/DEPLOYMENT_VERCEL_SUPABASE.md`](docs/DEPLOYMENT_VERCEL_SUPABASE.md)
 
 Workflow GitHub Actions:

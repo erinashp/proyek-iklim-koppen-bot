@@ -1,6 +1,6 @@
 # Deployment Laravel ke Vercel dengan Supabase
 
-> **Legacy / rollback only.** Jalur deployment utama baru didokumentasikan di [`DEPLOYMENT_DOKPLOY.md`](DEPLOYMENT_DOKPLOY.md). Pertahankan panduan ini sampai migrasi data, backup, restore drill, dan cutover Dokploy selesai diverifikasi.
+> **Legacy reference only.** Panduan ini hanya berlaku untuk image `v0.1.0`/revisi lama yang masih memiliki adapter S3. Revisi terbaru memakai persistent local storage dan tidak dapat dideploy ke Vercel dengan konfigurasi ini. Jalur utama didokumentasikan di [`DEPLOYMENT_DOKPLOY.md`](DEPLOYMENT_DOKPLOY.md).
 
 Panduan ini menjelaskan deployment project ke Vercel dan penggunaan PostgreSQL Supabase. Tidak ada URL deployment, password, atau API key yang disimpan di repository.
 

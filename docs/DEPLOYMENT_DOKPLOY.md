@@ -1,45 +1,38 @@
-# Deployment Docker, Dokploy, PostgreSQL, dan object storage
+# Deployment Docker, Dokploy, PostgreSQL, dan local storage
 
-Dokumen ini adalah jalur deployment baru. Konfigurasi Vercel/Supabase lama tetap dipertahankan sampai deployment baru dan migrasi data selesai diverifikasi.
+Jalur deployment ini ditujukan untuk satu VPS berkapasitas rendah. Aplikasi memakai PostgreSQL dan direktori upload persisten di host; MinIO/S3 tidak diperlukan.
+
+Konfigurasi Vercel/Supabase lama tetap dipertahankan sampai deployment baru, migrasi data, backup, dan restore selesai diverifikasi.
 
 ## Arsitektur
 
-- GitHub Actions menguji aplikasi pada pull request dan push ke `main`.
+- Pull request dan push ke `main` menjalankan build serta test.
 - Tag `v*` membangun image dan mendorongnya ke GitHub Container Registry (GHCR).
-- Release production diserialkan; tag berikutnya menunggu sampai release aktif selesai agar tidak menimpa `latest` saat approval tertunda.
-- Job production menunggu approval pada GitHub Environment, lalu webhook `DOKPLOY_WEBHOOK_URL` memicu Dokploy.
-- PostgreSQL dan object storage S3-compatible, seperti MinIO, dikelola sebagai service terpisah di Dokploy.
-- Container aplikasi tidak menyimpan data persisten.
+- Release production diserialkan agar tag berikutnya tidak menimpa `latest` saat migration/approval tertunda.
+- PostgreSQL berjalan sebagai service Dokploy terpisah.
+- Upload disimpan pada host VPS, default `/opt/koppen/uploads`, dan dipasang ke `storage/app/public` di container.
+- Container aplikasi tidak menyimpan data penting selain melalui mount tersebut.
 
 ## GitHub configuration
 
-Workflow memakai `GITHUB_TOKEN` bawaan untuk GHCR. Buat GitHub Environment bernama `production`, aktifkan required reviewer, lalu tambahkan secret berikut pada environment tersebut:
+Workflow memakai `GITHUB_TOKEN` untuk GHCR. Buat GitHub Environment `production`, aktifkan required reviewer, lalu tambahkan environment secret:
 
-- `DOKPLOY_WEBHOOK_URL`: webhook deployment aplikasi dari Dokploy.
+- `DOKPLOY_WEBHOOK_URL`: redeploy webhook aplikasi dari Dokploy.
 
-Reviewer hanya menyetujui job production setelah migration image immutable pada workflow tersebut berhasil dan backup terkonfirmasi. Cocokkan tag serta digest pada output job build/deploy. Tanpa environment protection, tag dapat langsung memicu webhook dan gate release tidak aman.
-
-Buat release dengan tag, misalnya:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-Push tag adalah tindakan remote dan harus dilakukan manual oleh pemilik repository.
+Reviewer hanya menyetujui deployment setelah migration image immutable berhasil dan backup terkonfirmasi.
 
 ## Dokploy configuration
 
-Gunakan `docker-compose.dokploy.yml`. Isi environment tanpa menyimpan nilainya di Git.
+Gunakan `docker-compose.dokploy.yml` dan isi environment tanpa menyimpan secret di Git.
 
 ### Image
 
 | Variable | Keterangan |
 | --- | --- |
 | `IMAGE_NAME` | Contoh: `ghcr.io/owner/repository` |
-| `IMAGE_TAG` | Gunakan `latest` bila webhook harus otomatis menarik release terbaru; workflow tetap menerbitkan tag immutable seperti `1.0.0` untuk rollback |
+| `IMAGE_TAG` | Gunakan tag immutable untuk instalasi/rollback; gunakan `latest` setelah automatic deployment siap |
 
-Jika package GHCR private, konfigurasi registry credential pada Dokploy. Untuk rollback, ubah `IMAGE_TAG` ke versi immutable sebelumnya lalu redeploy.
+Jika package GHCR private, tambahkan registry credential dengan token `read:packages`.
 
 ### Application
 
@@ -47,104 +40,106 @@ Jika package GHCR private, konfigurasi registry credential pada Dokploy. Untuk r
 | --- | --- | --- |
 | `APP_KEY` | Ya | Hasil `php artisan key:generate --show` |
 | `APP_URL` | Ya | URL HTTPS publik |
-| `TRUSTED_PROXIES` | Tidak | Default `*` di compose; batasi ke proxy IP/CIDR bila topologi memungkinkan |
+| `TRUSTED_PROXIES` | Tidak | Default `*`; batasi ke proxy IP/CIDR jika topologi memungkinkan |
 | `LOG_LEVEL` | Tidak | Default `warning` |
+| `UPLOADS_PATH` | Tidak | Direktori host; default `/opt/koppen/uploads` |
+
+Upload memakai `UPLOAD_DISK=public` dan dibaca melalui route Laravel yang memerlukan autentikasi. `storage:link` tidak diperlukan untuk alur upload aplikasi saat ini.
 
 ### PostgreSQL
 
 | Variable | Wajib | Keterangan |
 | --- | --- | --- |
-| `DB_URL` | Ya | PostgreSQL connection URL untuk aplikasi |
-| `DB_SSLMODE` | Tidak | `prefer` untuk jaringan internal; gunakan `require` bila koneksi memang menyediakan TLS |
+| `DB_URL` | Ya | PostgreSQL connection URL aplikasi |
+| `DB_SSLMODE` | Tidak | `prefer` untuk jaringan internal; `require` bila endpoint menyediakan TLS |
 
-Gunakan user database khusus aplikasi dengan hak minimum pada database aplikasi. Jangan gunakan superuser PostgreSQL untuk runtime.
+Gunakan user database khusus aplikasi, bukan superuser PostgreSQL.
 
-### Object storage
+## Persiapan storage VPS
 
-| Variable | Wajib | Keterangan |
-| --- | --- | --- |
-| `AWS_ACCESS_KEY_ID` | Ya | Access key khusus aplikasi |
-| `AWS_SECRET_ACCESS_KEY` | Ya | Secret key khusus aplikasi |
-| `AWS_DEFAULT_REGION` | Tidak | Default `us-east-1` |
-| `AWS_BUCKET` | Ya | Bucket upload aplikasi |
-| `AWS_ENDPOINT` | Ya | Endpoint internal S3-compatible |
-| `AWS_URL` | Tidak | Base URL publik bila object disajikan langsung; kosong aman untuk route Laravel |
-| `AWS_USE_PATH_STYLE_ENDPOINT` | Tidak | Default `true`, biasanya diperlukan MinIO |
+Compose memasang `${UPLOADS_PATH}` ke `/var/www/html/storage/app/public`. Entrypoint container membuat direktori dan memperbaiki ownership saat startup.
 
-Credential object storage hanya boleh memiliki akses ke bucket aplikasi. Bucket tidak perlu public karena file dibaca melalui route Laravel yang memerlukan autentikasi.
+Direktori dapat disiapkan manual:
 
-## Urutan release
+```bash
+sudo mkdir -p /opt/koppen/uploads
+sudo chmod 750 /opt/koppen/uploads
+```
 
-Database migration tidak dijalankan otomatis saat setiap container mulai.
+Jangan memasang direktori upload dari filesystem sementara.
 
-1. Pastikan backup database terbaru tersedia.
-2. Tarik image immutable baru di staging.
-3. Jalankan satu migrator menggunakan image dan environment production yang sama:
+## Urutan instalasi pertama
+
+1. Buat PostgreSQL dan direktori upload.
+2. Deploy image immutable, misalnya `v0.1.1`, tanpa mengarahkan traffic publik dahulu.
+3. Buka terminal container aplikasi dan jalankan:
 
    ```bash
    php artisan migrate --force
+   php artisan migrate:status
    ```
 
-4. Cocokkan tag/digest image yang dimigrasikan dengan output workflow. Jika migration berhasil, approve GitHub Environment `production`. Workflow kemudian memanggil webhook Dokploy dan service dengan `IMAGE_TAG=latest` menarik release yang sama. Concurrency workflow mencegah release berikutnya menimpa `latest` selama approval tertunda.
-5. Periksa `/up`, login, role utama, upload/read gambar, dan redirect HTTPS.
-6. Jika aplikasi gagal, ubah `IMAGE_TAG` ke versi immutable sebelumnya dan redeploy. Schema database menggunakan forward-recovery; jangan menjalankan `migrate:rollback` di production tanpa pemeriksaan migration dan backup.
+4. Tambahkan domain HTTPS ke service `app` port `80`.
+5. Periksa `/up`, login, role, upload gambar, pembacaan gambar, dan redirect HTTPS.
+6. Setelah stabil, konfigurasi environment approval dan webhook GitHub.
 
-Hindari menjalankan lebih dari satu migrator bersamaan. Approval environment adalah gate operasional; GitHub Actions tidak memiliki akses database dan tidak dapat membuktikan migration dari workflow ini.
+Database migration tidak dijalankan otomatis saat container startup.
 
-## Migrasi dari Supabase
+## Urutan release berikutnya
 
-Jangan menonaktifkan atau menghapus source sebelum rekonsiliasi selesai.
+1. Pastikan backup PostgreSQL dan upload terbaru tersedia.
+2. Jalankan migration satu kali memakai image immutable release baru.
+3. Cocokkan tag/digest image dengan output workflow.
+4. Approve GitHub Environment `production`.
+5. Dokploy menarik `latest` dan mengganti container aplikasi.
+6. Jika aplikasi gagal, ubah `IMAGE_TAG` ke versi immutable sebelumnya dan redeploy dengan compose/local volume yang sama. Gunakan forward-recovery untuk database; jangan rollback migration tanpa pemeriksaan dan backup. Jangan menganggap konfigurasi Vercel/Supabase lama dapat menjalankan revisi terbaru karena adapter S3 sudah dihapus.
 
-### PostgreSQL
+## Migrasi file dari Supabase Storage
 
-1. Inventory schema, extension, dan tabel yang benar-benar dipakai aplikasi. Jangan mengasumsikan seluruh schema/extension internal Supabase tersedia pada PostgreSQL target.
-2. Uji export/restore schema aplikasi pada database staging kosong menggunakan client PostgreSQL yang kompatibel. Contoh berikut harus diberi opsi `--schema` atau `--table` sesuai hasil inventory:
+Pertahankan struktur object relatif, terutama:
 
-   ```bash
-   pg_dump "$SOURCE_DB_URL" --format=custom --no-owner --no-acl --schema=public --file=application.dump
-   pg_restore --dbname="$TARGET_DB_URL" --no-owner --no-acl --exit-on-error application.dump
-   ```
+- `profiles/...`
+- `challenge/...`
 
-3. Sebelum cutover final, aktifkan maintenance/write freeze pada aplikasi source.
-4. Ambil dump final setelah write freeze dan restore ke target kosong/terkontrol.
-5. Jalankan `php artisan migrate:status` menggunakan target database.
-6. Bandingkan jumlah record tabel utama, foreign key, dan sample login/role sebelum memindahkan traffic.
+Prosedur aman:
 
-### Object storage
+1. Lakukan initial copy dari bucket Supabase ke `/opt/koppen/uploads`.
+2. Aktifkan maintenance/write freeze pada aplikasi lama.
+3. Jalankan final synchronization.
+4. Bandingkan jumlah file, total ukuran, dan sample hash.
+5. Pastikan pemilik container dapat membaca file, lalu uji route `/uploads/...` melalui akun yang sudah login.
+6. Jangan hapus source Supabase sebelum rekonsiliasi dan backup target selesai.
 
-Gunakan tool yang mendukung S3, misalnya MinIO Client (`mc`), dengan alias source dan target yang dikonfigurasi di luar repository:
+## Backup upload
+
+Simpan backup di server atau provider berbeda dari VPS aplikasi. Contoh arsip lokal sementara:
 
 ```bash
-mc mirror --overwrite source/uploads target/uploads
+sudo tar -czf /opt/backups/koppen-uploads-$(date +%F).tar.gz -C /opt/koppen/uploads .
 ```
 
-Lakukan initial mirror sebelum maintenance window. Setelah write freeze source aktif, jalankan final mirror, lalu bandingkan jumlah object, total ukuran, dan hash/sample file sebelum memindahkan traffic. Jalankan ulang untuk memastikan proses idempotent. Jangan menyalin access key ke script atau log CI.
+Setelah itu salin arsip ke lokasi offsite menggunakan `rclone`, `rsync`, atau sistem backup VPS. Arsip pada VPS yang sama bukan backup yang cukup.
 
-## Backup dan restore
+## Backup PostgreSQL
 
-Minimum operasional:
+```bash
+pg_dump "$DB_URL" --format=custom --no-owner --no-acl --file=koppen-$(date +%F).dump
+```
 
-- PostgreSQL: backup otomatis harian, retention yang disepakati, salinan di lokasi berbeda dari volume database.
-- Object storage: versioning atau replication/backup bucket, serta monitoring kapasitas disk.
-- Restore drill: restore PostgreSQL ke database sementara dan object storage ke bucket sementara, lalu jalankan smoke test aplikasi.
-
-Backup dianggap belum terbukti sampai restore drill berhasil. Catat waktu backup, hasil restore, dan pemilik operasionalnya di sistem operasi/deployment, bukan dalam secret repository.
+Uji restore pada database sementara. Backup dianggap belum terbukti sampai restore drill berhasil.
 
 ## Smoke check
-
-Setelah staging atau production deploy:
 
 ```bash
 curl --fail --silent https://example.com/up
 curl --head https://example.com/login/
 ```
 
-Lanjutkan pemeriksaan manual:
+Periksa juga:
 
-- registrasi/login sesuai kebijakan environment;
-- akun siswa, guru, dan admin tetap terisolasi;
-- query database tersimpan di PostgreSQL target;
-- upload dan pembacaan gambar memakai bucket target;
-- redirect dari URL trailing slash tetap memakai HTTPS;
-- URL dan cookie menggunakan HTTPS;
-- log tidak memuat credential atau connection URL.
+- login dan isolasi role siswa/guru/admin;
+- data tersimpan pada PostgreSQL target;
+- upload tetap tersedia setelah container diredeploy;
+- redirect, URL, dan cookie menggunakan HTTPS;
+- log tidak memuat password atau connection URL;
+- kapasitas disk dan umur backup dipantau.
