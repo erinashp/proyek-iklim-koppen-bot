@@ -15,8 +15,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        if (getenv('VERCEL')) {
-            $middleware->trustProxies(at: '*');
+        $trustedProxies = getenv('TRUSTED_PROXIES') ?: (getenv('VERCEL') ? '*' : null);
+
+        if ($trustedProxies !== null) {
+            $middleware->trustProxies(at: $trustedProxies);
         }
 
         // Middleware Inertia
